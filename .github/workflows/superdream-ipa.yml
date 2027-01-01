@@ -1,0 +1,55 @@
+name: Build Superdream IPA
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: achimala/superdream
+          ref: 5a0f263e1a998c8618c9e100c6b8d89aa08a2998
+          persist-credentials: false
+      - name: Prepare iPhone project
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          command -v cmake || brew install cmake
+          command -v xcodegen || brew install xcodegen
+          xcrun --sdk iphoneos metal --version || xcodebuild -downloadComponent MetalToolchain
+          bash ./setup phone
+      - name: Build unsigned release for iPhone
+        run: |
+          set -euo pipefail
+          xcodebuild -project ios/superdream.xcodeproj -scheme superdream \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/DD" COMPILER_INDEX_STORE_ENABLE=NO \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: Package and verify IPA
+        run: |
+          set -euo pipefail
+          apps=("$RUNNER_TEMP/DD/Build/Products/Release-iphoneos/"*.app)
+          [[ ${#apps[@]} == 1 && -d "${apps[0]}" ]]
+          app="${apps[0]}"
+          exe=$(plutil -extract CFBundleExecutable raw "$app/Info.plist")
+          test "$(plutil -extract DTPlatformName raw "$app/Info.plist")" = iphoneos
+          xcrun lipo -verify_arch arm64 "$app/$exe"
+          cd "$RUNNER_TEMP"
+          mkdir Payload
+          ditto "$app" "Payload/$(basename "$app")"
+          ditto -c -k --norsrc --keepParent Payload Superdream-unsigned.ipa
+          unzip -tq Superdream-unsigned.ipa
+          unzip -Z1 Superdream-unsigned.ipa | grep -Fx "Payload/$(basename "$app")/$exe"
+          shasum -a 256 Superdream-unsigned.ipa
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          archive: false
+          path: ${{ runner.temp }}/Superdream-unsigned.ipa
+          if-no-files-found: error
